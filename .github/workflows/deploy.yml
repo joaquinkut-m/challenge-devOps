@@ -58,7 +58,8 @@ jobs:
           set -euo pipefail
           if [[ -n "$VERSION" ]]; then
             docker pull "$IMAGE"
-          elif docker manifest inspect "$IMAGE" >/dev/null 2>&1; then
+          elif [[ "$GITHUB_RUN_ATTEMPT" -gt 1 ]]; then
+            # Un reintento solo reutiliza la imagen de ese commit. Si no existe, lanzar un nuevo run.
             docker pull "$IMAGE"
             [[ $(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE") == "$GITHUB_SHA" ]]
           else
@@ -71,6 +72,7 @@ jobs:
       - name: Instalar Skaffold
         run: |
           curl -fsSL --retry 3 https://storage.googleapis.com/skaffold/releases/v2.16.1/skaffold-linux-amd64 -o "$RUNNER_TEMP/skaffold"
+          echo "1cbeea85aa14ba603dbc2bbdfa7bfde5644d7988beed0fdc0fd1c67298d4cf67  $RUNNER_TEMP/skaffold" | sha256sum -c -
           sudo install -m 755 "$RUNNER_TEMP/skaffold" /usr/local/bin/skaffold
           skaffold version
       - uses: helm/kind-action@v1
