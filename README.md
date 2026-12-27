@@ -168,11 +168,11 @@ Cada ambiente usa su propio namespace (`reports-qa` o `reports-production`). El 
 
 La imagen instala dependencias de producción desde el lockfile en una etapa separada y ejecuta Node como UID 1000. En Kubernetes, la API escribe en un volumen temporal bajo `/tmp`. Cada pod tiene sus propios reportes. MongoDB tiene una sola réplica con almacenamiento efímero y sin autenticación, para un clúster de laboratorio aislado. Para datos reales usaría almacenamiento persistente, autenticación con secretos, copias de seguridad y un bucket compartido para los archivos.
 
-Las sondas de arranque y vida usan `/health`. Si MongoDB deja de responder, `/ready` permite retirar el pod del tráfico sin reiniciar un proceso sano. El despliegue permite una réplica adicional y cero indisponibles durante actualizaciones. El PodDisruptionBudget exige una disponible ante desalojos voluntarios. Un fallo del único nodo de kind puede afectar a ambas.
+Las sondas de arranque y vida usan `/health`. Si MongoDB deja de responder, `/ready` permite retirar el pod del tráfico sin reiniciar un proceso sano. El despliegue permite una réplica adicional y cero indisponibles durante actualizaciones. Como la API cierra el puerto en cuanto recibe SIGTERM, un `preStop` de 5 segundos da tiempo a retirar el pod del Service. En dos rollouts seguidos bajo carga (`scripts/load-test.sh reports-qa`) pasé de 18 conexiones rechazadas a 0 en unas 71 000 peticiones. El PodDisruptionBudget exige una disponible ante desalojos voluntarios. Un fallo del único nodo de kind puede afectar a ambas.
 
 ### Ejecución local
 
-Desde la raíz con Bash (en Windows recomiendo WSL2), Git, Docker con Compose v2, Node 24, ShellCheck, Skaffold 2.16.1, kind y kubectl. En una copia extraída de ZIP, ejecutar primero `chmod +x scripts/*.sh`.
+Desde la raíz con Bash (en Windows recomiendo WSL2), Git, Docker con Compose v2, Node 24, ShellCheck, Skaffold 2.16.1, kind 0.31.0 (Kubernetes 1.35) y un kubectl compatible. En una copia extraída de ZIP, ejecutar primero `chmod +x scripts/*.sh`.
 
 ```bash
 npm ci --ignore-scripts
@@ -192,11 +192,13 @@ Compose deja la imagen local para kind. También se puede construir con `docker 
 
 Habilitar Actions en el fork y permitir escritura en paquetes. Un único workflow Kambista llama a deploy.yml mediante `workflow_call`. Los pushes a `feature/**` y `fix/**` seleccionan QA y los de `main` seleccionan producción. Se rechaza cualquier otro ambiente. Cada ejecución crea un kind temporal. QA prueba además el escenario corregido en `devops-test`.
 
-El workflow publica en `ghcr.io/<propietario>/reports-api:vN` con GITHUB_TOKEN. N es el número de ejecución del workflow llamador, compartido entre ambientes. Puede haber saltos por fallos y despliegues manuales. El resumen registra imagen y digest. Un reintento recupera la imagen y verifica la revisión. Si falló antes de publicar, iniciar otra ejecución. Ante un 403 revisar permisos del paquete para el fork.
+El workflow publica en `ghcr.io/<propietario>/reports-api:vN` con GITHUB_TOKEN. N es el número de ejecución del workflow llamador, compartido entre ambientes. Puede haber saltos por fallos y despliegues manuales. El resumen registra imagen y digest. Una etiqueta publicada nunca se sobrescribe: un reintento reutiliza la imagen si es del mismo commit, la construye si aún no existe y falla si pertenece a otro commit. Producción solo se acepta desde `main`, también al lanzarla a mano. Ante un 403 revisar permisos del paquete para el fork.
 
-Para volver atrás desde Actions, con el workflow ya en main, abrir Kambista → Run workflow, elegir ambiente e indicar una etiqueta publicada y verificada, por ejemplo `v2`. Se descarga esa imagen y se aplican los manifiestos de la referencia seleccionada. Dejar la versión vacía genera una nueva. El rollback de imagen no restaura datos. En un clúster local con historial disponible y la imagen anterior cargada se puede usar:
+Para volver atrás desde Actions, con el workflow ya en main, abrir Kambista → Run workflow, elegir ambiente (para producción, desde la rama `main`) e indicar una etiqueta publicada y verificada, por ejemplo `v2`. Se descarga esa imagen y se aplican los manifiestos de la referencia seleccionada. Dejar la versión vacía genera una nueva. El rollback de imagen no restaura datos. En el clúster local, tras desplegar `v1`, publicar una segunda versión y volver a la primera:
 
 ```bash
+docker build -t reports-api:v2 .
+scripts/deploy.sh qa reports-api reports-api:v2
 kubectl -n reports-qa rollout history deployment/reports-api
 kubectl -n reports-qa rollout undo deployment/reports-api
 scripts/verify.sh reports-qa reports-api qa
@@ -206,43 +208,63 @@ scripts/verify.sh reports-qa reports-api qa
 
 `scripts/diagnose.sh reports-qa` reúne estado, eventos, descripciones y logs actuales y anteriores. En Actions revisar también el artefacto evidence. Para ImagePullBackOff comprobar etiqueta, contexto y carga con kind. Ante un 503 en /ready revisar primero los logs y los EndpointSlices de MongoDB.
 
-Los siguientes síntomas de Kubernetes son los esperados por inspección de la rama original. La reproducción completa requiere Docker y kind. En un fork con todas las ramas y un clúster de laboratorio recién creado, usar la imagen local anterior. El script lee los originales con git show sin sobrescribir las correcciones. Sustituye `reports-api:v0` por `reports-api:v1` para aislar los fallos de configuración.
+Reproduje los errores en kind 0.31.0 (Kubernetes 1.35) aplicando los manifiestos originales sin cambios. Cada fallo oculta al siguiente, por eso los corregí de uno en uno. Se necesita un clúster de laboratorio y la imagen local `reports-api:v1`. El script lee los originales con `git show`, sin sobrescribir los corregidos.
 
 ```bash
 git fetch origin broken-deployment:refs/remotes/origin/broken-deployment
 scripts/troubleshoot.sh original
-scripts/diagnose.sh devops-test
-kubectl -n devops-test get configmap reports-api -o yaml
 ```
 
-1. **Fallo de arranque.** Los reinicios pueden terminar en CrashLoopBackOff. Revisar los logs anteriores con diagnose.sh. El original entrega MONGO_URL y src/config.js exige MONGODB_URI. Corregí la clave y reinicio el Deployment para que los nuevos procesos reciban la variable.
+| # | Síntoma | Causa | Corrección |
+|---|---|---|---|
+| 1 | `ErrImagePull` / `ImagePullBackOff` | `deployment.yaml` usa `reports-api:v0`, una imagen que no existe en el nodo ni en Docker Hub | `image: reports-api:v1`, cargada con `kind load` |
+| 2 | `CrashLoopBackOff` | El ConfigMap define `MONGO_URL` y `src/config.js` exige `MONGODB_URI` | Renombrar la clave en `configmap.yaml` |
+| 3 | `Running` pero `0/1` | La readiness consulta `/readiness`, que no existe en la API | `path: /ready` en `deployment.yaml` |
+| 4 | Pods `1/1`, Service con `ECONNREFUSED` | `targetPort: 8080` y Node escucha en 3000 | `targetPort: 3000` en `service.yaml` |
+
+**1. La imagen no se descarga.** Los eventos muestran `Failed to pull image "reports-api:v0" ... pull access denied, repository does not exist`.
 
 ```bash
-scripts/troubleshoot.sh config
-kubectl -n devops-test describe pods -l app=reports-api
-kubectl -n devops-test get events --sort-by=.metadata.creationTimestamp
-```
-
-2. **Pod activo sin estar listo.** La sonda consulta /readiness, que devuelve 404. Cambié la ruta a /ready, que comprueba MongoDB. Esperar a que termine el rollout antes de comparar el puerto directo y el Service.
-
-```bash
-scripts/troubleshoot.sh probe
-kubectl -n devops-test get svc reports-api -o yaml
-kubectl -n devops-test get endpointslices -o wide
-for host in localhost:3000 reports-api:80; do
-  kubectl -n devops-test exec deployment/reports-api -- node -e "fetch('http://$host/ready',{signal:AbortSignal.timeout(5000)}).then(r=>console.log(r.status))"
-done
-```
-
-3. **Pods listos pero Service inaccesible.** Se espera 200 directo y fallo de conexión por Service. El targetPort original apunta a 8080 y Node escucha en 3000. Conservé el puerto 80 del Service y corregí el destino a 3000.
-
-```bash
-scripts/troubleshoot.sh fixed
 kubectl -n devops-test get pods
+kubectl -n devops-test get events --sort-by=.metadata.creationTimestamp
+scripts/troubleshoot.sh image    # corrige y pasa al siguiente fallo
 ```
 
-La etapa fixed funciona también sin la rama remota. El criterio de cierre es que todos los pods estén Ready y que /ready devuelva 200 por el Service. Guardar la salida antes de eliminar el clúster de pruebas con `kind delete cluster --name kambista`.
+**2. El proceso termina al arrancar.** El log dice `Error: Falta la variable de entorno MONGODB_URI`. Un cambio en el ConfigMap no llega a procesos ya iniciados, así que también hay que reiniciar el Deployment.
 
-### Alcance verificado durante la preparación
+```bash
+kubectl -n devops-test get pods    # elegir el pod en CrashLoopBackOff
+kubectl -n devops-test logs <pod> --previous
+kubectl -n devops-test get configmap reports-api -o yaml
+scripts/troubleshoot.sh config
+```
 
-Pasaron las tres pruebas de la API, lint, ShellCheck, actionlint, render de ambos ambientes y validación de esquema Kubernetes 1.32. Se reprodujeron el 404 de /readiness y el 503 de /ready sin MongoDB. La prueba con MongoDB simulado no cubre el despliegue real. Quedan pendientes Compose, kind con MongoDB real, los síntomas y la corrección en el clúster, publicación en GHCR y ejecuciones de QA y producción.
+**3. El pod corre pero no está listo.** El evento es `Readiness probe failed: HTTP probe failed with statuscode: 404`. Dentro del pod, `/health` y `/ready` responden 200 y `/readiness` responde 404: falla la sonda, no la API.
+
+```bash
+kubectl -n devops-test describe pods -l app=reports-api
+scripts/troubleshoot.sh probe
+```
+
+**4. Los pods están listos pero el Service no responde.** `localhost:3000/ready` da 200 dentro del pod y `reports-api:80/ready` da `ECONNREFUSED`. Los EndpointSlices tienen las IP correctas con el puerto 8080: el selector funciona y el error está en el puerto.
+
+```bash
+kubectl -n devops-test get endpointslices
+for host in localhost:3000 reports-api:80; do
+  kubectl -n devops-test exec deployment/reports-api -- node -e "fetch('http://$host/ready').then(r=>console.log('$host',r.status)).catch(e=>console.log('$host',e.cause.code))"
+done
+scripts/troubleshoot.sh fixed
+```
+
+**Resultado.** Los tres pods quedan `1/1` y `verify.sh` obtiene por el Service `/health` 200, `/ready` 200 y `POST /reports` 201. La etapa `fixed` funciona también sin la rama remota. Para borrar el laboratorio: `kind delete cluster --name kambista`.
+
+### Alcance verificado
+
+| Prueba | Resultado |
+|---|---|
+| Pruebas de la API, ESLint, ShellCheck, actionlint y render de ambos ambientes | Correcto |
+| Compose con MongoDB real | 200, 200 y 201 |
+| Despliegue de QA y producción en kind local | Correcto |
+| Rollback local de `v2` a `v1` con `rollout undo` | Correcto |
+| Cuatro fallos de `broken-deployment` | Reproducidos y corregidos |
+| Publicación en GHCR y ejecuciones de QA y producción en Actions | Pendiente |
