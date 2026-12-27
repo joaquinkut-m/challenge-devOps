@@ -56,6 +56,11 @@ spec:
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: 500m, memory: 256Mi}
+          # El proceso cierra el puerto al recibir SIGTERM. La pausa da tiempo a retirar
+          # el pod de los EndpointSlices para no rechazar peticiones en un rollout.
+          lifecycle:
+            preStop:
+              sleep: {seconds: 5}
           startupProbe:
             httpGet: {path: /health, port: http}
             periodSeconds: 2
