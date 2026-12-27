@@ -168,7 +168,7 @@ Cada ambiente usa su propio namespace (`reports-qa` o `reports-production`). El 
 
 La imagen instala dependencias de producción desde el lockfile en una etapa separada y ejecuta Node como UID 1000. En Kubernetes, la API escribe en un volumen temporal bajo `/tmp`. Cada pod tiene sus propios reportes. MongoDB tiene una sola réplica con almacenamiento efímero y sin autenticación, para un clúster de laboratorio aislado. Para datos reales usaría almacenamiento persistente, autenticación con secretos, copias de seguridad y un bucket compartido para los archivos.
 
-Las sondas de arranque y vida usan `/health`. Si MongoDB deja de responder, `/ready` permite retirar el pod del tráfico sin reiniciar un proceso sano. El despliegue permite una réplica adicional y cero indisponibles durante actualizaciones. Como la API cierra el puerto en cuanto recibe SIGTERM, un `preStop` de 5 segundos da tiempo a retirar el pod del Service. En dos rollouts seguidos bajo carga (`scripts/load-test.sh reports-qa`) pasé de 18 conexiones rechazadas a 0 en unas 71 000 peticiones. El PodDisruptionBudget exige una disponible ante desalojos voluntarios. Un fallo del único nodo de kind puede afectar a ambas.
+La sonda de vida usa `/health`. Si MongoDB deja de responder, `/ready` permite retirar el pod del tráfico sin reiniciar un proceso sano: al volver MongoDB, la API se recupera sola. El arranque es distinto. Con el driver `mongodb` 8.0.0, si falla la primera conexión el proceso queda en `Topology is closed` y no se recupera. Como el código no se modifica, un `initContainer` espera a MongoDB y la sonda de arranque usa `/ready`, de modo que Kubernetes reinicia un proceso que no llegó a conectar. El despliegue permite una réplica adicional y cero indisponibles durante actualizaciones. Como la API cierra el puerto en cuanto recibe SIGTERM, un `preStop` de 5 segundos da tiempo a retirar el pod del Service. En dos rollouts seguidos bajo carga (`scripts/load-test.sh reports-qa`) pasé de 18 conexiones rechazadas a 0 en unas 71 000 peticiones. El PodDisruptionBudget exige una disponible ante desalojos voluntarios. Un fallo del único nodo de kind puede afectar a ambas.
 
 ### Ejecución local
 
@@ -192,7 +192,7 @@ Compose deja la imagen local para kind. También se puede construir con `docker 
 
 Habilitar Actions en el fork y permitir escritura en paquetes. Un único workflow Kambista llama a deploy.yml mediante `workflow_call`. Los pushes a `feature/**` y `fix/**` seleccionan QA y los de `main` seleccionan producción. Se rechaza cualquier otro ambiente. Cada ejecución crea un kind temporal. QA prueba además el escenario corregido en `devops-test`.
 
-El workflow publica en `ghcr.io/<propietario>/reports-api:vN` con GITHUB_TOKEN. N es el número de ejecución del workflow llamador, compartido entre ambientes. Puede haber saltos por fallos y despliegues manuales. El resumen registra imagen y digest. Una etiqueta publicada nunca se sobrescribe: un reintento reutiliza la imagen si es del mismo commit, la construye si aún no existe y falla si pertenece a otro commit. Producción solo se acepta desde `main`, también al lanzarla a mano. Ante un 403 revisar permisos del paquete para el fork.
+El workflow publica en `ghcr.io/<propietario>/reports-api:vN` con GITHUB_TOKEN. N es el número de ejecución del workflow llamador, compartido entre ambientes. Puede haber saltos por fallos y despliegues manuales. El resumen registra imagen y digest. El workflow no sobrescribe una etiqueta que ya existe: un reintento reutiliza la imagen si es del mismo commit, la construye si aún no existe y falla si pertenece a otro commit o si no puede consultarla, por ejemplo por un corte de red. Requiere que el token pueda leer el paquete, porque GHCR responde `denied` cuando el paquete aún no existe. Producción solo se acepta desde `main`, también al lanzarla a mano. Ante un 403 revisar permisos del paquete para el fork.
 
 Para volver atrás desde Actions, con el workflow ya en main, abrir Kambista → Run workflow, elegir ambiente (para producción, desde la rama `main`) e indicar una etiqueta publicada y verificada, por ejemplo `v2`. Se descarga esa imagen y se aplican los manifiestos de la referencia seleccionada. Dejar la versión vacía genera una nueva. El rollback de imagen no restaura datos. En el clúster local, tras desplegar `v1`, publicar una segunda versión y volver a la primera:
 
@@ -221,6 +221,7 @@ scripts/troubleshoot.sh original
 | 2 | `CrashLoopBackOff` | El ConfigMap define `MONGO_URL` y `src/config.js` exige `MONGODB_URI` | Renombrar la clave en `configmap.yaml` |
 | 3 | `Running` pero `0/1` | La readiness consulta `/readiness`, que no existe en la API | `path: /ready` en `deployment.yaml` |
 | 4 | Pods `1/1`, Service con `ECONNREFUSED` | `targetPort: 8080` y Node escucha en 3000 | `targetPort: 3000` en `service.yaml` |
+| 5 | Solo si MongoDB tarda en arrancar: `0/1` permanente con MongoDB ya listo | La API arranca antes que MongoDB y el driver no se recupera de la primera conexión fallida | `initContainer` y `startupProbe` sobre `/ready` en `deployment.yaml` |
 
 **1. La imagen no se descarga.** Los eventos muestran `Failed to pull image "reports-api:v0" ... pull access denied, repository does not exist`.
 
@@ -256,6 +257,22 @@ done
 scripts/troubleshoot.sh fixed
 ```
 
+**5. La API no se recupera si arranca antes que MongoDB.** Aparece si MongoDB tarda más que la primera sonda, por ejemplo mientras el nodo descarga la imagen. Lo reproduje aplicando MongoDB 20 segundos después que la API. MongoDB termina en `1/1`, pero `/ready` sigue en 503 y el log repite `MongoDB no disponible: Topology is closed`. Desde el mismo pod, una conexión nueva a `mongodb:27017` funciona, lo que descarta red, DNS y Service. No es un error visible en los manifiestos: depende del orden de arranque. Las etapas `probe` y `fixed` ya incluyen la corrección, así que para provocarlo hay que quitarla y arrancar la API sin MongoDB:
+
+```bash
+kubectl -n devops-test scale deployment/mongodb --replicas=0
+kubectl -n devops-test patch deployment reports-api --type=json -p '[{"op":"remove","path":"/spec/template/spec/initContainers"},{"op":"remove","path":"/spec/template/spec/containers/0/startupProbe"}]'
+sleep 20
+kubectl -n devops-test scale deployment/mongodb --replicas=1
+kubectl -n devops-test rollout status deployment/mongodb
+sleep 20
+kubectl -n devops-test get pods    # un pod nuevo queda en 0/1
+pod=$(kubectl -n devops-test get pods -l app=reports-api --sort-by=.metadata.creationTimestamp -o name | tail -1)
+kubectl -n devops-test logs "$pod" --tail=3
+kubectl -n devops-test exec "$pod" -- node -e "const {MongoClient}=require('mongodb');const c=new MongoClient(process.env.MONGODB_URI);c.db().command({ping:1}).then(r=>console.log('conexión nueva',r)).finally(()=>c.close())"
+scripts/troubleshoot.sh fixed
+```
+
 **Resultado.** Los tres pods quedan `1/1` y `verify.sh` obtiene por el Service `/health` 200, `/ready` 200 y `POST /reports` 201. La etapa `fixed` funciona también sin la rama remota. Para borrar el laboratorio: `kind delete cluster --name kambista`.
 
 ### Alcance verificado
@@ -266,5 +283,7 @@ scripts/troubleshoot.sh fixed
 | Compose con MongoDB real | 200, 200 y 201 |
 | Despliegue de QA y producción en kind local | Correcto |
 | Rollback local de `v2` a `v1` con `rollout undo` | Correcto |
-| Cuatro fallos de `broken-deployment` | Reproducidos y corregidos |
+| Cinco fallos de `broken-deployment` | Reproducidos y corregidos |
+| Pasos del workflow en Linux, desde un clon limpio y un clúster nuevo, con un registro local | Correcto |
+| Arranque sin MongoDB y caída posterior | La API se recupera |
 | Publicación en GHCR y ejecuciones de QA y producción en Actions | Pendiente |
