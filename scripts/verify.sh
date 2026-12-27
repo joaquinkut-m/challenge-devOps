@@ -4,9 +4,9 @@ ns=${1:?namespace}
 service=${2:-reports-api}
 env_name=${3:-qa}
 k=(kubectl -n "$ns")
+# rollout status ya exige réplicas nuevas disponibles e ignora los pods en Terminating.
 for name in mongodb "$service"; do
   "${k[@]}" rollout status "deployment/$name" --timeout=240s
-  "${k[@]}" wait --for=condition=Ready pod -l "app=$name" --timeout=90s
 done
 "${k[@]}" get pods,svc,endpointslices
 # El cliente usa la red del pod y el DNS del Service, sin port-forward.
