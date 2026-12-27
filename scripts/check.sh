@@ -12,6 +12,6 @@ for target in qa production; do
   f=".artifacts/$target/reports-api/rendered.yaml"
   grep -q "namespace: reports-$target" "$f"
   grep -q "APP_ENV: $target" "$f"
-  grep -q 'image: mongo:8.0' "$f"
+  grep -q 'image: mongo:8.0.40' "$f"
 done
 echo 'Validaciones locales completadas'
