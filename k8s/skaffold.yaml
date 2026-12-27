@@ -1,0 +1,10 @@
+apiVersion: skaffold/v4beta11
+kind: Config
+metadata:
+  name: reports
+manifests:
+  rawYaml:
+    - api.yaml
+    - mongodb.yaml
+deploy:
+  kubectl: {}
