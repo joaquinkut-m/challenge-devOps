@@ -10,9 +10,10 @@ case "${1:-fixed}" in
     # Ejecutar solo en el clúster de laboratorio, antes de aplicar la solución.
     git show origin/broken-deployment:broken-deployment/00-namespace.yaml | kubectl apply -f -
     for f in mongodb service configmap deployment; do
-      git show "origin/broken-deployment:broken-deployment/$f.yaml" |
-        sed 's|reports-api:v0|reports-api:v1|' | kubectl apply -f -
+      git show "origin/broken-deployment:broken-deployment/$f.yaml" | kubectl apply -f -
     done ;;
+  image)
+    "${k[@]}" set image deployment/reports-api reports-api=reports-api:v1 ;;
   config)
     kubectl apply -f broken-deployment/configmap.yaml
     "${k[@]}" rollout restart deployment/reports-api ;;
@@ -23,5 +24,5 @@ case "${1:-fixed}" in
     kubectl apply -f broken-deployment/00-namespace.yaml
     kubectl apply -f broken-deployment/
     scripts/verify.sh devops-test reports-api qa ;;
-  *) echo 'original | config | probe | fixed' >&2; exit 2 ;;
+  *) echo 'original | image | config | probe | fixed' >&2; exit 2 ;;
 esac
