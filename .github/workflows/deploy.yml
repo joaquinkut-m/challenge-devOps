@@ -30,14 +30,17 @@ jobs:
         run: |
           set -euo pipefail
           case "$TARGET" in qa|production) ;; *) echo "::error::Ambiente inválido"; exit 2;; esac
+          if [[ $TARGET == production && $GITHUB_REF != refs/heads/main ]]; then
+            echo "::error::Producción solo se despliega desde main"; exit 2
+          fi
           [[ $SERVICE =~ ^[a-z]([a-z0-9-]{0,47}[a-z0-9])?$ && $SERVICE != mongodb ]] || exit 2
           tag=${VERSION:-v$GITHUB_RUN_NUMBER}
           [[ $tag =~ ^v[1-9][0-9]*$ ]] || exit 2
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$SERVICE:$tag" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -48,7 +51,7 @@ jobs:
           npm test
           shellcheck scripts/*.sh
       - name: Autenticar en GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -58,10 +61,13 @@ jobs:
           set -euo pipefail
           if [[ -n "$VERSION" ]]; then
             docker pull "$IMAGE"
-          elif [[ "$GITHUB_RUN_ATTEMPT" -gt 1 ]]; then
-            # Un reintento solo reutiliza la imagen de ese commit. Si no existe, lanzar un nuevo run.
-            docker pull "$IMAGE"
-            [[ $(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE") == "$GITHUB_SHA" ]]
+          elif output=$(docker pull "$IMAGE" 2>&1); then
+            # La etiqueta ya existe: solo vale si es de este commit (reintento). Nunca se sobrescribe.
+            revision=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")
+            [[ $revision == "$GITHUB_SHA" ]] || { echo "::error::$IMAGE ya existe con otro commit"; exit 1; }
+          elif ! grep -qiE 'manifest unknown|name unknown|not found|denied' <<< "$output"; then
+            # Sin certeza de que la etiqueta esté libre no se publica (por ejemplo, un corte de red).
+            echo "$output" >&2; echo "::error::No se pudo consultar $IMAGE"; exit 1
           else
             docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE" .
@@ -75,8 +81,11 @@ jobs:
           echo "1cbeea85aa14ba603dbc2bbdfa7bfde5644d7988beed0fdc0fd1c67298d4cf67  $RUNNER_TEMP/skaffold" | sha256sum -c -
           sudo install -m 755 "$RUNNER_TEMP/skaffold" /usr/local/bin/skaffold
           skaffold version
-      - uses: helm/kind-action@v1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
+          # Mismas versiones que en la prueba local.
+          version: v0.31.0
+          kubectl_version: v1.35.0
           cluster_name: kambista
           wait: 120s
       - name: Renderizar, validar y desplegar
@@ -97,7 +106,7 @@ jobs:
               fi
             done
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: evidence-${{ github.run_id }}-${{ github.run_attempt }}
