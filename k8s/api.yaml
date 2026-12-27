@@ -38,6 +38,35 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      # Si la primera conexión falla, el driver de MongoDB no se recupera hasta reiniciar
+      # el proceso. Se espera a MongoDB antes de arrancar la API.
+      initContainers:
+        - name: wait-mongodb
+          image: reports-api:v1
+          imagePullPolicy: Never
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          command:
+            - node
+            - -e
+            - |
+              const net = require('node:net');
+              const retry = () => {
+                const socket = net.connect({ host: 'mongodb', port: 27017, timeout: 2000 });
+                socket.on('connect', () => process.exit(0));
+                socket.on('timeout', () => socket.destroy(new Error('timeout')));
+                socket.on('error', (error) => {
+                  console.log('Esperando a MongoDB:', error.message);
+                  setTimeout(retry, 2000);
+                });
+              };
+              retry();
       containers:
         - name: reports-api
           image: reports-api:v1
@@ -61,10 +90,12 @@ spec:
           lifecycle:
             preStop:
               sleep: {seconds: 5}
+          # Con /ready, un proceso que arranca sin conectar se reinicia en vez de quedar atascado.
           startupProbe:
-            httpGet: {path: /health, port: http}
-            periodSeconds: 2
-            failureThreshold: 30
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 3
+            timeoutSeconds: 4
+            failureThreshold: 10
           livenessProbe:
             httpGet: {path: /health, port: http}
             periodSeconds: 10

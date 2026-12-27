@@ -13,6 +13,33 @@ spec:
       labels:
         app: reports-api
     spec:
+      # Si la primera conexión falla, el driver de MongoDB no se recupera hasta reiniciar
+      # el proceso. Se espera a MongoDB antes de arrancar la API.
+      initContainers:
+        - name: wait-mongodb
+          image: reports-api:v1
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          command:
+            - node
+            - -e
+            - |
+              const net = require('node:net');
+              const retry = () => {
+                const socket = net.connect({ host: 'mongodb', port: 27017, timeout: 2000 });
+                socket.on('connect', () => process.exit(0));
+                socket.on('timeout', () => socket.destroy(new Error('timeout')));
+                socket.on('error', (error) => {
+                  console.log('Esperando a MongoDB:', error.message);
+                  setTimeout(retry, 2000);
+                });
+              };
+              retry();
       containers:
         - name: reports-api
           image: reports-api:v1
@@ -21,6 +48,13 @@ spec:
           envFrom:
             - configMapRef:
                 name: reports-api
+          startupProbe:
+            httpGet:
+              path: /ready
+              port: 3000
+            periodSeconds: 3
+            timeoutSeconds: 4
+            failureThreshold: 10
           livenessProbe:
             httpGet:
               path: /health

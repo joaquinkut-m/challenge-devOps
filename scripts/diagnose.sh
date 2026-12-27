@@ -6,6 +6,6 @@ k=(kubectl -n "$ns")
 "${k[@]}" get events --sort-by=.metadata.creationTimestamp | tail -40
 "${k[@]}" describe pods
 for pod in $("${k[@]}" get pod -o name); do
-  "${k[@]}" logs "$pod" --tail=30 || true
+  "${k[@]}" logs "$pod" --all-containers --tail=30 || true
   "${k[@]}" logs "$pod" --previous --tail=30 2>/dev/null || true
 done
