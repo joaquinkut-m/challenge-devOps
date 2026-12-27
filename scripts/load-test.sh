@@ -23,6 +23,8 @@ for _ in 1 2; do
   "${k[@]}" rollout restart "deployment/$service"
   "${k[@]}" rollout status "deployment/$service" --timeout=60s
 done
+# Si la carga acabó antes que los rollouts, la medición no los cubre y no es válida.
+[[ $("${k[@]}" get pod load-test -o jsonpath='{.status.phase}') == Running ]] || { echo 'La carga terminó antes que los rollouts' >&2; exit 1; }
 # logs -f espera a que termine el pod. Solo se acepta que todas las respuestas sean 200.
 result=$("${k[@]}" logs -f load-test)
 echo "$result"
