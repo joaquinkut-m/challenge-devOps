@@ -179,6 +179,7 @@ Un solo workflow reutilizable construye la imagen, la publica con una versión `
 | `scripts/` | Despliegue, verificación, diagnóstico y pruebas |
 | `broken-deployment/` | Manifiestos corregidos del troubleshooting |
 | `monitoring/`, `gcp/` | Bonus: Prometheus y Grafana, y recursos de GCP |
+| `docs/` | Capturas del despliegue en GCP |
 
 ### Arquitectura y decisiones
 
@@ -274,6 +275,20 @@ gcp/teardown.sh <proyecto> us-central1                               # borra cl�
 - **Versiones.** El registro usa etiquetas inmutables: GCP rechaza sobrescribir una versión. Para volver atrás solo sirven las publicadas en ese registro, no las anteriores de GHCR.
 - **Reportes.** La API los guarda en Cloud Storage mediante `REPORTS_BUCKET`, sin cambiar su código. Su cuenta de Kubernetes solo puede crear objetos en ese bucket, no leerlos ni borrarlos.
 - **Límites.** QA y producción comparten clúster y bucket, separados por namespace. El Service es interno, porque la API no tiene autenticación, y MongoDB sigue siendo efímero. El permiso del bucket es solo para el servicio `reports-api`. La regla de desplegar producción solo desde `main` está en el workflow: quien pueda escribir en el repositorio podría cambiarla. Para un uso real separaría los proyectos de GCP y exigiría una aprobación en GitHub.
+
+Capturas del 28 de diciembre de 2026, antes de apagar el clúster:
+
+**GKE Autopilot**, con QA y producción en marcha:
+
+![Cargas de trabajo de GKE: mongodb 1/1 y reports-api 2/2 en reports-qa y reports-production](docs/gcp-gke.png)
+
+**Artifact Registry**, con las versiones publicadas por el workflow:
+
+![Versiones v4, v5, v7 y v8 de reports-api](docs/gcp-registro.png)
+
+**Cloud Storage**, con los reportes creados por la API:
+
+![Reportes en formato JSON dentro del bucket](docs/gcp-bucket.png)
 
 El clúster y los pods cuestan dinero mientras existen, así que solo lo mantengo encendido durante las pruebas; la evidencia queda en las ejecuciones de Actions. Al terminar, ejecutar `teardown.sh` y `gh variable delete GCP_PROJECT_ID`; si la variable se queda, los siguientes despliegues fallarán al buscar el clúster.
 
