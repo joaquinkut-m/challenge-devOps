@@ -353,6 +353,16 @@ scripts/troubleshoot.sh fixed
 
 **Resultado.** Los tres pods quedan `1/1` y `verify.sh` obtiene por el Service `/health` 200, `/ready` 200 y `POST /reports` 201. La etapa `fixed` funciona también sin la rama remota. Para borrar el laboratorio: `kind delete cluster --name kambista`.
 
+### Avisos de seguridad aceptados
+
+El análisis de Orca del pull request pasó sin avisos de prioridad alta. Revisé los de prioridad media: corregí el de `compose.yaml`, donde MongoDB se ejecuta ahora sin root ni capacidades de Linux, y acepté el resto por estos motivos:
+
+- **MongoDB sin TLS:** es un laboratorio con tráfico interno. En producción usaría TLS y credenciales.
+- **`broken-deployment/`:** solo corregí los fallos del ejercicio, para que la diferencia con el original muestre el diagnóstico.
+- **Tokens de Prometheus y kube-state-metrics:** los necesitan para leer datos de Kubernetes, con permisos de solo lectura.
+- **UID menor que 10000 en la API y Grafana:** usan el usuario de su imagen, que no es root.
+- **`metrics-server`:** es el manifiesto oficial sin cambios.
+
 ### Alcance verificado
 
 | Prueba | Resultado |
