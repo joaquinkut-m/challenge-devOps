@@ -1,3 +1,11 @@
+# Identidad propia de la API. En GKE se le concede escribir en el bucket; en kind no tiene permisos.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: reports-api
+  namespace: reports-qa
+automountServiceAccountToken: false
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,6 +15,8 @@ data:
   APP_ENV: "qa"
   PORT: "3000"
   MONGODB_URI: mongodb://mongodb:27017/reports
+  # Vacío: disco local del pod. scripts/render.sh lo rellena si se define REPORTS_BUCKET.
+  REPORTS_BUCKET: ""
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -30,6 +40,7 @@ spec:
       labels:
         app: reports-api
     spec:
+      serviceAccountName: reports-api
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -43,7 +54,7 @@ spec:
       initContainers:
         - name: wait-mongodb
           image: reports-api:v1
-          imagePullPolicy: Never
+          imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -70,7 +81,7 @@ spec:
       containers:
         - name: reports-api
           image: reports-api:v1
-          imagePullPolicy: Never
+          imagePullPolicy: IfNotPresent
           ports:
             - name: http
               containerPort: 3000

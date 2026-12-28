@@ -8,7 +8,7 @@ service=${2:-reports-api}
 k=(kubectl -n "$ns")
 image=$("${k[@]}" get deploy "$service" -o jsonpath='{.spec.template.spec.containers[0].image}')
 trap '"${k[@]}" delete pod load-test --ignore-not-found >/dev/null' EXIT
-"${k[@]}" run load-test --image="$image" --image-pull-policy=Never --restart=Never --command -- node -e "
+"${k[@]}" run load-test --image="$image" --image-pull-policy=IfNotPresent --restart=Never --command -- node -e "
 const count={}, end=Date.now()+100000;
 async function worker(){
   while(Date.now()<end){
