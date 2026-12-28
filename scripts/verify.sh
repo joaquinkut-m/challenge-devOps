@@ -35,3 +35,23 @@ async function request(path, expected, options) {
   console.log(report.environment,report.id,report.location);
 })().catch(e=>{console.error(e);process.exitCode=1});
 JS
+# Si hay política de red, un pod cualquiera debe llegar a la API y no a MongoDB.
+if [[ -n $("${k[@]}" get networkpolicy mongodb --ignore-not-found -o name) ]]; then
+  image=$("${k[@]}" get deployment "$service" -o jsonpath='{.spec.template.spec.containers[0].image}')
+  trap '"${k[@]}" delete pod network-test --ignore-not-found --now >/dev/null' EXIT
+  "${k[@]}" run network-test --image="$image" --image-pull-policy=Never --restart=Never --command -- node -e "
+const net=require('node:net');
+const open=(host,port)=>new Promise(resolve=>{
+  const s=net.connect({host,port,timeout:3000});
+  const end=(ok)=>{s.destroy();resolve(ok);};
+  s.on('connect',()=>end(true)); s.on('timeout',()=>end(false)); s.on('error',()=>end(false));
+});
+// La espera da tiempo a que el motor de red registre la IP de este pod.
+setTimeout(async()=>{
+  const api=await open('$service',80), mongodb=await open('mongodb',27017);
+  console.log('Pod sin permiso:',JSON.stringify({api,mongodb}));
+  process.exitCode=api&&!mongodb?0:1;
+},3000);" >/dev/null
+  result=$("${k[@]}" wait --for=jsonpath='{.status.phase}'=Succeeded pod/network-test --timeout=30s 2>&1) || { echo "$result" >&2; "${k[@]}" logs network-test >&2; exit 1; }
+  "${k[@]}" logs network-test
+fi

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Mide si dos rollouts seguidos cortan peticiones que pasan por el Service. Dura 100 s:
-# la carga hace que el HPA suba a 4 réplicas y los dos rollouts deben caber dentro.
+# si metrics-server está instalado (scripts/monitoring.sh), el HPA sube a 4 réplicas
+# y los dos rollouts deben caber dentro.
 set -euo pipefail
 ns=${1:-reports-qa}
 service=${2:-reports-api}
