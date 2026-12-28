@@ -164,11 +164,15 @@ Para cualquier duda o consulta, contacta a talentohumano@kambista.com.
 
 ### Arquitectura y decisiones
 
-Cada ambiente usa su propio namespace (`reports-qa` o `reports-production`). El Service `reports-api` recibe tráfico interno en el puerto 80 y lo dirige al 3000 de dos réplicas de Node 24. La API usa la dirección `mongodb:27017` del Service de MongoDB dentro del mismo namespace. El ConfigMap contiene parámetros sin credenciales. El código de la API permanece intacto.
+Cada ambiente usa su propio namespace (`reports-qa` o `reports-production`). El Service `reports-api` recibe tráfico interno en el puerto 80 y lo dirige al 3000 de los pods de Node 24, entre dos y cuatro réplicas según el HPA. La API usa la dirección `mongodb:27017` del Service de MongoDB dentro del mismo namespace. El ConfigMap contiene parámetros sin credenciales. El código de la API permanece intacto.
 
 La imagen instala dependencias de producción desde el lockfile en una etapa separada y ejecuta Node como UID 1000. En Kubernetes, la API escribe en un volumen temporal bajo `/tmp`. Cada pod tiene sus propios reportes. MongoDB tiene una sola réplica con almacenamiento efímero y sin autenticación, para un clúster de laboratorio aislado. Para datos reales usaría almacenamiento persistente, autenticación con secretos, copias de seguridad y un bucket compartido para los archivos.
 
-La sonda de vida usa `/health`. Si MongoDB deja de responder, `/ready` permite retirar el pod del tráfico sin reiniciar un proceso sano: al volver MongoDB, la API se recupera sola. El arranque es distinto. Con el driver `mongodb` 8.0.0, si falla la primera conexión el proceso queda en `Topology is closed` y no se recupera. Como el código no se modifica, un `initContainer` espera a MongoDB y la sonda de arranque usa `/ready`, de modo que Kubernetes reinicia un proceso que no llegó a conectar. El despliegue permite una réplica adicional y cero indisponibles durante actualizaciones. Como la API cierra el puerto en cuanto recibe SIGTERM, un `preStop` de 5 segundos da tiempo a retirar el pod del Service. En dos rollouts seguidos bajo carga (`scripts/load-test.sh reports-qa`) pasé de 18 conexiones rechazadas a 0 en unas 71 000 peticiones. El PodDisruptionBudget exige una disponible ante desalojos voluntarios. Un fallo del único nodo de kind puede afectar a ambas.
+La sonda de vida usa `/health`. Si MongoDB deja de responder, `/ready` permite retirar el pod del tráfico sin reiniciar un proceso sano: al volver MongoDB, la API se recupera sola. El arranque es distinto. Con el driver `mongodb` 8.0.0, si falla la primera conexión el proceso queda en `Topology is closed` y no se recupera. Como el código no se modifica, un `initContainer` espera a MongoDB y la sonda de arranque usa `/ready`, de modo que Kubernetes reinicia un proceso que no llegó a conectar. El despliegue permite una réplica adicional y cero indisponibles durante actualizaciones. Como la API cierra el puerto en cuanto recibe SIGTERM, un `preStop` de 5 segundos da tiempo a retirar el pod del Service. En dos rollouts seguidos bajo carga (`scripts/load-test.sh reports-qa`) pasé de 18 conexiones rechazadas a 0. Con el HPA escalando a cuatro réplicas durante la prueba, las 135 255 peticiones respondieron 200. El PodDisruptionBudget exige una disponible ante desalojos voluntarios. Un fallo del único nodo de kind puede afectar a todas.
+
+El Deployment no fija `replicas`: las gestiona el HPA (CPU al 70 %, mínimo 2 y máximo 4), y fijarlas desharía su escalado en cada `apply`. Una NetworkPolicy deja entrar a MongoDB, que no tiene autenticación, solo a la API de su namespace.
+
+Probé también a cerrar la entrada a la API y lo descarté. En kind, `kindnet` pasa cada conexión nueva a un pod con política por una cola en espacio de usuario: el rendimiento bajó unas siete veces y hubo 30 timeouts durante dos rollouts. En un clúster con otro motor de red, como el de GKE, volvería a medirlo.
 
 ### Ejecución local
 
@@ -203,6 +207,31 @@ kubectl -n reports-qa rollout history deployment/reports-api
 kubectl -n reports-qa rollout undo deployment/reports-api
 scripts/verify.sh reports-qa reports-api qa
 ```
+
+### Bonus: monitoreo y avisos
+
+`scripts/monitoring.sh reports-qa` instala en kind metrics-server, Prometheus, Grafana, kube-state-metrics y blackbox-exporter, y falla si alguna métrica no llega. En Actions se ejecuta en cada despliegue de QA.
+
+```bash
+scripts/monitoring.sh reports-qa
+kubectl -n monitoring port-forward svc/grafana 3001:3000      # http://localhost:3001
+kubectl -n monitoring port-forward svc/prometheus 9090:9090   # http://localhost:9090/alerts
+```
+
+La API no publica métricas y su código no se modifica, así que la mido desde fuera: Prometheus llama a `/ready` a través del Service, igual que un cliente, y toma réplicas, reinicios, CPU y memoria de Kubernetes. No hay métricas por ruta ni tasa de errores de las peticiones reales; para eso habría que instrumentar la API.
+
+| Alerta | Se activa cuando |
+|---|---|
+| `ReportsApiNotReady` | `/ready` no responde 200 durante 30 s |
+| `ReportsReplicasUnavailable` | Hay réplicas no disponibles durante 3 min |
+| `ReportsContainerRestarting` | Un contenedor se reinicia más de 2 veces en 10 min |
+| `ReportsHpaAtMaximum` | El HPA lleva 10 min en su máximo |
+
+Las alertas se ven en Prometheus y en Grafana; no hay Alertmanager que las envíe. Para provocar la primera: `kubectl -n reports-qa scale deployment/mongodb --replicas=0`, y volver a `--replicas=1` para resolverla.
+
+**Slack.** Al terminar cada ejecución, `scripts/notify-slack.sh` envía ambiente, resultado, imagen y enlace. Para activarlo, crear un Incoming Webhook en Slack y guardarlo como secreto `SLACK_WEBHOOK_URL` del repositorio. Sin el secreto no hace nada, y un fallo al notificar no cambia el resultado del despliegue.
+
+**Lo que no incluí.** Artifact Registry, GKE y Cloud Storage necesitan una cuenta de GCP con facturación y no quise entregar configuración sin probar. Un runner self-hosted en un fork público permitiría que un pull request ajeno ejecutara código en mi máquina.
 
 ### Diagnóstico y troubleshooting
 
@@ -286,4 +315,8 @@ scripts/troubleshoot.sh fixed
 | Cinco fallos de `broken-deployment` | Reproducidos y corregidos |
 | Pasos del workflow en Linux, desde un clon limpio y un clúster nuevo, con un registro local | Correcto |
 | Arranque sin MongoDB y caída posterior | La API se recupera |
+| HPA bajo carga | Sube de 2 a 4 réplicas |
+| NetworkPolicy | MongoDB acepta a la API y rechaza a otros pods, de su namespace y de fuera |
+| Alerta `ReportsApiNotReady` al parar MongoDB | Se activa en 53 s y se resuelve al volver |
+| Aviso de Slack, con un receptor simulado | Correcto; sin probar contra Slack real |
 | Publicación en GHCR y ejecuciones de QA y producción en Actions | Pendiente |
