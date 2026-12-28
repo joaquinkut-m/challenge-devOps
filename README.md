@@ -170,7 +170,7 @@ La imagen instala dependencias de producción desde el lockfile en una etapa sep
 
 La sonda de vida usa `/health`. Si MongoDB deja de responder, `/ready` permite retirar el pod del tráfico sin reiniciar un proceso sano: al volver MongoDB, la API se recupera sola. El arranque es distinto. Con el driver `mongodb` 8.0.0, si falla la primera conexión el proceso queda en `Topology is closed` y no se recupera. Como el código no se modifica, un `initContainer` espera a MongoDB y la sonda de arranque usa `/ready`, de modo que Kubernetes reinicia un proceso que no llegó a conectar. El despliegue permite una réplica adicional y cero indisponibles durante actualizaciones. Como la API cierra el puerto en cuanto recibe SIGTERM, un `preStop` de 5 segundos da tiempo a retirar el pod del Service. En dos rollouts seguidos bajo carga (`scripts/load-test.sh reports-qa`) pasé de 18 conexiones rechazadas a 0. Con el HPA escalando a cuatro réplicas durante la prueba, las 135 255 peticiones respondieron 200. El PodDisruptionBudget exige una disponible ante desalojos voluntarios. Un fallo del único nodo de kind puede afectar a todas.
 
-El Deployment no fija `replicas`: las gestiona el HPA (CPU al 70 %, mínimo 2 y máximo 4), y fijarlas desharía su escalado en cada `apply`. Para escalar por CPU necesita metrics-server, que instala `scripts/monitoring.sh`; sin él, como en la producción simulada, mantiene el mínimo de 2. Una NetworkPolicy deja entrar a MongoDB, que no tiene autenticación, solo a la API de su namespace; `verify.sh` lo comprueba en cada despliegue.
+El Deployment no fija `replicas`: las gestiona el HPA (CPU al 70 %, mínimo 2 y máximo 4), y fijarlas desharía su escalado en cada `apply`. Al crearlo, `deploy.sh` parte de 2 para no depender de que el HPA ya funcione. Para escalar por CPU necesita metrics-server, que instala `scripts/monitoring.sh`; sin él, como en la producción simulada, mantiene el mínimo de 2. Una NetworkPolicy deja entrar a MongoDB, que no tiene autenticación, solo a la API de su namespace; `verify.sh` lo comprueba en cada despliegue.
 
 Probé también a cerrar la entrada a la API y lo descarté. En kind, `kindnet` pasa cada conexión nueva a un pod con política por una cola en espacio de usuario: el rendimiento bajó unas siete veces y hubo 30 timeouts durante dos rollouts. En un clúster con otro motor de red, como el de GKE, volvería a medirlo.
 
@@ -231,7 +231,30 @@ Las alertas se ven en Prometheus y en Grafana; no hay Alertmanager que las enví
 
 **Slack.** Al terminar cada ejecución, `scripts/notify-slack.sh` envía ambiente, resultado, imagen y enlace. Para activarlo, crear un Incoming Webhook en Slack y guardarlo como secreto `SLACK_WEBHOOK_URL` del repositorio. Sin el secreto no hace nada, y un fallo al notificar no cambia el resultado del despliegue.
 
-**Lo que no incluí.** Artifact Registry, GKE y Cloud Storage necesitan una cuenta de GCP con facturación y no quise entregar configuración sin probar. Un runner self-hosted en un fork público permitiría que un pull request ajeno ejecutara código en mi máquina.
+**Lo que no incluí.** Un runner self-hosted en un fork público permitiría que un pull request ajeno ejecutara código en mi máquina.
+
+### Bonus: GCP
+
+Si el repositorio tiene la variable `GCP_PROJECT_ID`, el mismo workflow publica en Artifact Registry en lugar de GHCR y, tras validar en kind, despliega la misma imagen en GKE Autopilot. Sin ella no usa GCP. Con Google Cloud CLI y una cuenta con facturación:
+
+```bash
+gcloud auth login
+gcp/setup.sh <proyecto> us-central1 <propietario>/challenge-devOps   # tarda unos minutos
+# ejecutar los tres `gh variable set` que imprime
+gcp/teardown.sh <proyecto> us-central1                               # borra clúster y bucket
+```
+
+- **Acceso sin claves.** GitHub obtiene credenciales temporales con Workload Identity Federation, y solo desde este repositorio. No hay ninguna clave de GCP guardada.
+- **Versiones.** El registro usa etiquetas inmutables: GCP rechaza sobrescribir una versión. Para volver atrás solo sirven las publicadas en ese registro, no las anteriores de GHCR.
+- **Reportes.** La API los guarda en Cloud Storage mediante `REPORTS_BUCKET`, sin cambiar su código. Su cuenta de Kubernetes solo puede crear objetos en ese bucket, no leerlos ni borrarlos.
+- **Límites.** QA y producción comparten clúster y bucket, separados por namespace. El Service es interno, porque la API no tiene autenticación, y MongoDB sigue siendo efímero.
+
+El clúster y los pods cuestan dinero mientras existen. Al terminar, ejecutar `teardown.sh` y `gh variable delete GCP_PROJECT_ID`; si la variable se queda, los siguientes despliegues fallarán al buscar el clúster.
+
+Desplegar en GKE descubrió dos problemas que kind no mostraba:
+
+- **La verificación fallaba a ratos con la API sana.** `verify.sh` llamaba al Service desde un pod de la API, y en GKE esa petición se pierde cuando el Service la devuelve al mismo pod: 22 de 40 agotaron el tiempo. Desde otro pod respondieron las 20 de 20. Ahora las peticiones salen de un pod cliente.
+- **Producción se quedó con una réplica.** Tras recrear el namespace, el HPA tardó unos 4 minutos en encontrar el Deployment. Por eso el primer despliegue parte de dos.
 
 ### Diagnóstico y troubleshooting
 
@@ -318,5 +341,11 @@ scripts/troubleshoot.sh fixed
 | HPA bajo carga | Sube de 2 a 4 réplicas |
 | NetworkPolicy | MongoDB acepta a la API y rechaza a otros pods, de su namespace y de fuera |
 | Alerta `ReportsApiNotReady` al parar MongoDB | Se activa en 53 s y se resuelve al volver |
+| Despliegue desde mi equipo en GKE Autopilot, QA y producción | Correcto; los reportes llegan a Cloud Storage |
+| Permisos de la API en el bucket | Puede crear; no puede leer, listar, reemplazar ni borrar |
+| Artifact Registry | Rechaza sobrescribir una etiqueta existente |
+| Despliegue en GCP desde Actions, sin claves | Pendiente |
 | Aviso de Slack, con un receptor simulado | Correcto; sin probar contra Slack real |
-| Publicación en GHCR y ejecuciones de QA y producción en Actions | Pendiente |
+| [QA en Actions](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52235817214), por push a `feature/**` | Correcto; publicó `v1` en GHCR |
+| [Producción en Actions](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52236327195), por push a `main` | Correcto; publicó `v2` |
+| [Rollback de producción a `v1`](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52236655139), lanzado a mano | Correcto; reutilizó la imagen publicada |
