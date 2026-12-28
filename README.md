@@ -344,8 +344,8 @@ scripts/troubleshoot.sh fixed
 | Despliegue desde mi equipo en GKE Autopilot, QA y producción | Correcto; los reportes llegan a Cloud Storage |
 | Permisos de la API en el bucket | Puede crear; no puede leer, listar, reemplazar ni borrar |
 | Artifact Registry | Rechaza sobrescribir una etiqueta existente |
-| Despliegue en GCP desde Actions, sin claves | Pendiente |
 | Aviso de Slack, con un receptor simulado | Correcto; sin probar contra Slack real |
-| [QA en Actions](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52235817214), por push a `feature/**` | Correcto; publicó `v1` en GHCR |
-| [Producción en Actions](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52236327195), por push a `main` | Correcto; publicó `v2` |
-| [Rollback de producción a `v1`](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52236655139), lanzado a mano | Correcto; reutilizó la imagen publicada |
+| [QA en Actions](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52344925987), por push a `feature/**` | Correcto; publicó `v7` en Artifact Registry y desplegó en kind y GKE |
+| [Producción en Actions](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52345754605), por push a `main` | Correcto; publicó `v8` y desplegó en kind y GKE |
+| [Rollback de producción a `v7`](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52346351806), lanzado a mano | Correcto; reutilizó la imagen publicada por QA |
+| Publicación en GHCR y despliegue solo en kind, sin GCP configurado | Correcto en Actions, con una versión anterior |
