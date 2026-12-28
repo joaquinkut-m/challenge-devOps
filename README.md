@@ -170,7 +170,7 @@ La imagen instala dependencias de producción desde el lockfile en una etapa sep
 
 La sonda de vida usa `/health`. Si MongoDB deja de responder, `/ready` permite retirar el pod del tráfico sin reiniciar un proceso sano: al volver MongoDB, la API se recupera sola. El arranque es distinto. Con el driver `mongodb` 8.0.0, si falla la primera conexión el proceso queda en `Topology is closed` y no se recupera. Como el código no se modifica, un `initContainer` espera a MongoDB y la sonda de arranque usa `/ready`, de modo que Kubernetes reinicia un proceso que no llegó a conectar. El despliegue permite una réplica adicional y cero indisponibles durante actualizaciones. Como la API cierra el puerto en cuanto recibe SIGTERM, un `preStop` de 5 segundos da tiempo a retirar el pod del Service. En dos rollouts seguidos bajo carga (`scripts/load-test.sh reports-qa`) pasé de 18 conexiones rechazadas a 0. Con el HPA escalando a cuatro réplicas durante la prueba, las 135 255 peticiones respondieron 200. El PodDisruptionBudget exige una disponible ante desalojos voluntarios. Un fallo del único nodo de kind puede afectar a todas.
 
-El Deployment no fija `replicas`: las gestiona el HPA (CPU al 70 %, mínimo 2 y máximo 4), y fijarlas desharía su escalado en cada `apply`. Una NetworkPolicy deja entrar a MongoDB, que no tiene autenticación, solo a la API de su namespace.
+El Deployment no fija `replicas`: las gestiona el HPA (CPU al 70 %, mínimo 2 y máximo 4), y fijarlas desharía su escalado en cada `apply`. Para escalar por CPU necesita metrics-server, que instala `scripts/monitoring.sh`; sin él, como en la producción simulada, mantiene el mínimo de 2. Una NetworkPolicy deja entrar a MongoDB, que no tiene autenticación, solo a la API de su namespace; `verify.sh` lo comprueba en cada despliegue.
 
 Probé también a cerrar la entrada a la API y lo descarté. En kind, `kindnet` pasa cada conexión nueva a un pod con política por una cola en espacio de usuario: el rendimiento bajó unas siete veces y hubo 30 timeouts durante dos rollouts. En un clúster con otro motor de red, como el de GKE, volvería a medirlo.
 
@@ -210,7 +210,7 @@ scripts/verify.sh reports-qa reports-api qa
 
 ### Bonus: monitoreo y avisos
 
-`scripts/monitoring.sh reports-qa` instala en kind metrics-server, Prometheus, Grafana, kube-state-metrics y blackbox-exporter, y falla si alguna métrica no llega. En Actions se ejecuta en cada despliegue de QA.
+`scripts/monitoring.sh reports-qa` instala en kind metrics-server, Prometheus, Grafana, kube-state-metrics y blackbox-exporter, y falla si alguna métrica no llega. En Actions se ejecuta en cada despliegue de QA. Cada `port-forward` ocupa su terminal.
 
 ```bash
 scripts/monitoring.sh reports-qa
