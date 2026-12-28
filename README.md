@@ -162,17 +162,43 @@ Para cualquier duda o consulta, contacta a talentohumano@kambista.com.
 
 ## Mi solución
 
+### Resumen
+
+Un solo workflow reutilizable construye la imagen, la publica con una versión `vN`, la prueba en un clúster kind temporal y, si GCP está configurado, la despliega en GKE.
+
+| Evidencia | Resultado |
+|---|---|
+| [QA](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52344925987), por push a `feature/**` | Publicó `v7` y desplegó en kind y GKE |
+| [Producción](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52345754605), por push a `main` | Publicó `v8` y desplegó en kind y GKE |
+| [Rollback](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52346351806), lanzado a mano | Devolvió producción a `v7` sin reconstruir la imagen |
+
+| Carpeta | Contenido |
+|---|---|
+| `k8s/` | Manifiestos de la API y MongoDB |
+| `.github/workflows/` | `pipeline.yml` decide el ambiente y `deploy.yml` despliega |
+| `scripts/` | Despliegue, verificación, diagnóstico y pruebas |
+| `broken-deployment/` | Manifiestos corregidos del troubleshooting |
+| `monitoring/`, `gcp/` | Bonus: Prometheus y Grafana, y recursos de GCP |
+
 ### Arquitectura y decisiones
 
-Cada ambiente usa su propio namespace (`reports-qa` o `reports-production`). El Service `reports-api` recibe tráfico interno en el puerto 80 y lo dirige al 3000 de los pods de Node 24, entre dos y cuatro réplicas según el HPA. La API usa la dirección `mongodb:27017` del Service de MongoDB dentro del mismo namespace. El ConfigMap contiene parámetros sin credenciales. El código de la API permanece intacto.
+**Red y ambientes.** Cada ambiente usa su namespace (`reports-qa` o `reports-production`). El Service `reports-api` recibe tráfico interno en el puerto 80 y lo dirige al 3000 de los pods. La API llega a MongoDB por el Service `mongodb:27017`. El ConfigMap no contiene credenciales y el código de la API permanece intacto.
 
-La imagen instala dependencias de producción desde el lockfile en una etapa separada y ejecuta Node como UID 1000. En Kubernetes, la API escribe en un volumen temporal bajo `/tmp`. Cada pod tiene sus propios reportes. MongoDB tiene una sola réplica con almacenamiento efímero y sin autenticación, para un clúster de laboratorio aislado. Para datos reales usaría almacenamiento persistente, autenticación con secretos, copias de seguridad y un bucket compartido para los archivos.
+**Imagen.** Una etapa separada instala las dependencias de producción desde el lockfile. Node 24 se ejecuta como UID 1000 y con el sistema de archivos de solo lectura.
 
-La sonda de vida usa `/health`. Si MongoDB deja de responder, `/ready` permite retirar el pod del tráfico sin reiniciar un proceso sano: al volver MongoDB, la API se recupera sola. El arranque es distinto. Con el driver `mongodb` 8.0.0, si falla la primera conexión el proceso queda en `Topology is closed` y no se recupera. Como el código no se modifica, un `initContainer` espera a MongoDB y la sonda de arranque usa `/ready`, de modo que Kubernetes reinicia un proceso que no llegó a conectar. El despliegue permite una réplica adicional y cero indisponibles durante actualizaciones. Como la API cierra el puerto en cuanto recibe SIGTERM, un `preStop` de 5 segundos da tiempo a retirar el pod del Service. En dos rollouts seguidos bajo carga (`scripts/load-test.sh reports-qa`) pasé de 18 conexiones rechazadas a 0. Con el HPA escalando a cuatro réplicas durante la prueba, las 135 255 peticiones respondieron 200. El PodDisruptionBudget exige una disponible ante desalojos voluntarios. Un fallo del único nodo de kind puede afectar a todas.
+**Datos.** MongoDB tiene una réplica, sin persistencia ni autenticación: es un laboratorio. En kind los reportes se guardan en el disco temporal de cada pod y en GKE, en Cloud Storage. Para datos reales añadiría almacenamiento persistente, autenticación con secretos y copias de seguridad.
 
-El Deployment no fija `replicas`: las gestiona el HPA (CPU al 70 %, mínimo 2 y máximo 4), y fijarlas desharía su escalado en cada `apply`. Al crearlo, `deploy.sh` parte de 2 para no depender de que el HPA ya funcione. Para escalar por CPU necesita metrics-server, que instala `scripts/monitoring.sh`; sin él, como en la producción simulada, mantiene el mínimo de 2. Una NetworkPolicy deja entrar a MongoDB, que no tiene autenticación, solo a la API de su namespace; `verify.sh` lo comprueba en cada despliegue.
+**Arranque.** Con el driver `mongodb` 8.0.0, si falla la primera conexión el proceso queda en `Topology is closed` y no se recupera. Como el código no se modifica, un `initContainer` espera a MongoDB y la sonda de arranque usa `/ready`, de modo que Kubernetes reinicia un proceso que no llegó a conectar.
 
-Probé también a cerrar la entrada a la API y lo descarté. En kind, `kindnet` pasa cada conexión nueva a un pod con política por una cola en espacio de usuario: el rendimiento bajó unas siete veces y hubo 30 timeouts durante dos rollouts. En un clúster con otro motor de red, como el de GKE, volvería a medirlo.
+**Salud.** La sonda de vida usa `/health` y la de disponibilidad, `/ready`. Si MongoDB cae después de arrancar, el pod sale del tráfico sin reiniciarse y vuelve solo cuando MongoDB responde.
+
+**Actualizaciones sin cortes.** El despliegue permite una réplica adicional y ninguna indisponible. La API cierra el puerto en cuanto recibe SIGTERM, así que un `preStop` de 5 segundos da tiempo a retirar el pod del Service. En dos rollouts seguidos bajo carga (`scripts/load-test.sh reports-qa`) pasé de 18 conexiones rechazadas a 0. Con el HPA escalando a cuatro réplicas durante la prueba, las 135 255 peticiones respondieron 200.
+
+**Escalado.** El HPA mantiene entre 2 y 4 réplicas con un objetivo de CPU del 70 %. El Deployment no fija `replicas`, porque cada `apply` desharía ese escalado. Al crearlo, `deploy.sh` parte de 2 para no depender de que el HPA ya funcione. En kind, escalar por CPU necesita metrics-server, que instala `scripts/monitoring.sh`; sin él se mantiene el mínimo de 2.
+
+**Disponibilidad.** El PodDisruptionBudget exige una réplica disponible ante desalojos voluntarios. No protege de la caída del único nodo de kind.
+
+**Acceso a MongoDB.** Una NetworkPolicy deja entrar solo a la API de su namespace, y `verify.sh` lo comprueba en cada despliegue. Probé también a cerrar la entrada a la API y lo descarté: en kind, `kindnet` pasa cada conexión nueva a un pod con política por una cola en espacio de usuario, el rendimiento bajó unas siete veces y hubo 30 timeouts durante dos rollouts.
 
 ### Ejecución local
 
@@ -196,9 +222,9 @@ Compose deja la imagen local para kind. También se puede construir con `docker 
 
 Habilitar Actions en el fork y permitir escritura en paquetes. Un único workflow Kambista llama a deploy.yml mediante `workflow_call`. Los pushes a `feature/**` y `fix/**` seleccionan QA y los de `main` seleccionan producción. Se rechaza cualquier otro ambiente. Cada ejecución crea un kind temporal. QA prueba además el escenario corregido en `devops-test`.
 
-El workflow publica en `ghcr.io/<propietario>/reports-api:vN` con GITHUB_TOKEN. N es el número de ejecución del workflow llamador, compartido entre ambientes. Puede haber saltos por fallos y despliegues manuales. El resumen registra imagen y digest. El workflow no sobrescribe una etiqueta que ya existe: un reintento reutiliza la imagen si es del mismo commit, la construye si aún no existe y falla si pertenece a otro commit o si no puede consultarla, por ejemplo por un corte de red. Requiere que el token pueda leer el paquete, porque GHCR responde `denied` cuando el paquete aún no existe. Producción solo se acepta desde `main`, también al lanzarla a mano. Ante un 403 revisar permisos del paquete para el fork.
+Sin GCP, el workflow publica en `ghcr.io/<propietario>/reports-api:vN` con GITHUB_TOKEN; con GCP, en Artifact Registry (ver Bonus: GCP). N es el número de ejecución del workflow llamador, compartido entre ambientes. Puede haber saltos por fallos y despliegues manuales. El resumen registra imagen y digest. El workflow no sobrescribe una etiqueta que ya existe: un reintento reutiliza la imagen si es del mismo commit, la construye si aún no existe y falla si pertenece a otro commit o si no puede consultarla, por ejemplo por un corte de red. Requiere que el token pueda leer el paquete, porque GHCR responde `denied` cuando el paquete aún no existe. Producción solo se acepta desde `main`, también al lanzarla a mano. Ante un 403 revisar permisos del paquete para el fork.
 
-Para volver atrás desde Actions, con el workflow ya en main, abrir Kambista → Run workflow, elegir ambiente (para producción, desde la rama `main`) e indicar una etiqueta publicada y verificada, por ejemplo `v2`. Se descarga esa imagen y se aplican los manifiestos de la referencia seleccionada. Dejar la versión vacía genera una nueva. El rollback de imagen no restaura datos. En el clúster local, tras desplegar `v1`, publicar una segunda versión y volver a la primera:
+Para volver atrás desde Actions, con el workflow ya en main, abrir Kambista → Run workflow, elegir ambiente (para producción, desde la rama `main`) e indicar una etiqueta publicada y verificada en el registro en uso, por ejemplo `v7`. Se descarga esa imagen y se aplican los manifiestos de la referencia seleccionada. Dejar la versión vacía genera una nueva. El rollback de imagen no restaura datos. En el clúster local, tras desplegar `v1`, publicar una segunda versión y volver a la primera:
 
 ```bash
 docker build -t reports-api:v2 .
@@ -249,7 +275,7 @@ gcp/teardown.sh <proyecto> us-central1                               # borra cl�
 - **Reportes.** La API los guarda en Cloud Storage mediante `REPORTS_BUCKET`, sin cambiar su código. Su cuenta de Kubernetes solo puede crear objetos en ese bucket, no leerlos ni borrarlos.
 - **Límites.** QA y producción comparten clúster y bucket, separados por namespace. El Service es interno, porque la API no tiene autenticación, y MongoDB sigue siendo efímero. El permiso del bucket es solo para el servicio `reports-api`. La regla de desplegar producción solo desde `main` está en el workflow: quien pueda escribir en el repositorio podría cambiarla. Para un uso real separaría los proyectos de GCP y exigiría una aprobación en GitHub.
 
-El clúster y los pods cuestan dinero mientras existen. Al terminar, ejecutar `teardown.sh` y `gh variable delete GCP_PROJECT_ID`; si la variable se queda, los siguientes despliegues fallarán al buscar el clúster.
+El clúster y los pods cuestan dinero mientras existen, así que solo lo mantengo encendido durante las pruebas; la evidencia queda en las ejecuciones de Actions. Al terminar, ejecutar `teardown.sh` y `gh variable delete GCP_PROJECT_ID`; si la variable se queda, los siguientes despliegues fallarán al buscar el clúster.
 
 Desplegar en GKE descubrió dos problemas que kind no mostraba:
 
@@ -345,7 +371,5 @@ scripts/troubleshoot.sh fixed
 | Permisos de la API en el bucket | Puede crear; no puede leer, listar, reemplazar ni borrar |
 | Artifact Registry | Rechaza sobrescribir una etiqueta existente |
 | Aviso de Slack, con un receptor simulado | Correcto; sin probar contra Slack real |
-| [QA en Actions](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52344925987), por push a `feature/**` | Correcto; publicó `v7` en Artifact Registry y desplegó en kind y GKE |
-| [Producción en Actions](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52345754605), por push a `main` | Correcto; publicó `v8` y desplegó en kind y GKE |
-| [Rollback de producción a `v7`](https://github.com/joaquinkut-m/challenge-devOps/actions/runs/52346351806), lanzado a mano | Correcto; reutilizó la imagen publicada por QA |
+| QA, producción y rollback en Actions, con Artifact Registry y GKE | Correcto; enlaces en el resumen |
 | Publicación en GHCR y despliegue solo en kind, sin GCP configurado | Correcto en Actions, con una versión anterior |
