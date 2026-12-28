@@ -12,6 +12,9 @@ on:
         required: false
         type: string
         default: ''
+    secrets:
+      SLACK_WEBHOOK_URL:
+        required: false
 permissions:
   contents: read
   packages: write
@@ -25,6 +28,9 @@ jobs:
       VERSION: ${{ inputs.version }}
       CLUSTER: kambista
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Validar entradas y resolver versión
         shell: bash
         run: |
@@ -37,9 +43,6 @@ jobs:
           tag=${VERSION:-v$GITHUB_RUN_NUMBER}
           [[ $tag =~ ^v[1-9][0-9]*$ ]] || { echo "::error::Versión inválida: usa v1, v2, v3…"; exit 2; }
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$SERVICE:$tag" >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -95,12 +98,15 @@ jobs:
         run: |
           docker tag "$IMAGE" reports-api:v1
           scripts/troubleshoot.sh fixed
+      - name: Instalar y comprobar el monitoreo
+        if: inputs.environment == 'qa'
+        run: scripts/monitoring.sh "reports-$TARGET"
       - name: Recoger diagnósticos
         if: always()
         run: |
           mkdir -p .artifacts
           if [[ $(kubectl config current-context) == kind-kambista ]]; then
-            for ns in "reports-$TARGET" devops-test; do
+            for ns in "reports-$TARGET" devops-test monitoring; do
               if kubectl get ns "$ns" >/dev/null 2>&1; then
                 scripts/diagnose.sh "$ns" 2>&1 | tee ".artifacts/$ns.log"
               fi
@@ -113,3 +119,10 @@ jobs:
           path: .artifacts/
           include-hidden-files: true
           retention-days: 7
+      - name: Notificar en Slack
+        if: always()
+        # Un fallo al notificar no cambia el resultado del despliegue.
+        continue-on-error: true
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: scripts/notify-slack.sh "${{ job.status }}"

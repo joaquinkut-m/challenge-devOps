@@ -23,3 +23,5 @@ jobs:
       service_name: reports-api
       environment: ${{ inputs.environment || (github.ref == 'refs/heads/main' && 'production' || 'qa') }}
       version: ${{ inputs.version || '' }}
+    secrets:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
