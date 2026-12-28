@@ -11,7 +11,7 @@ bucket="$project-reports"
 g=(gcloud --project "$project" --quiet)
 
 "${g[@]}" services enable container.googleapis.com artifactregistry.googleapis.com \
-  storage.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
+  storage.googleapis.com iam.googleapis.com cloudresourcemanager.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
 number=$("${g[@]}" projects describe "$project" --format='value(projectNumber)')
 pools="projects/$number/locations/global/workloadIdentityPools"
 

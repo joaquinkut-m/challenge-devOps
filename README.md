@@ -176,7 +176,7 @@ Probé también a cerrar la entrada a la API y lo descarté. En kind, `kindnet` 
 
 ### Ejecución local
 
-Desde la raíz con Bash (en Windows recomiendo WSL2), Git, Docker con Compose v2, Node 24, ShellCheck, Skaffold 2.16.1, kind 0.31.0 (Kubernetes 1.35) y un kubectl compatible. En una copia extraída de ZIP, ejecutar primero `chmod +x scripts/*.sh`.
+Desde la raíz con Bash (en Windows recomiendo WSL2), Git, Docker con Compose v2, Node 24, ShellCheck, Skaffold 2.16.1, kind 0.31.0 (Kubernetes 1.35) y un kubectl compatible. En una copia extraída de ZIP, ejecutar primero `chmod +x scripts/*.sh gcp/*.sh`.
 
 ```bash
 npm ci --ignore-scripts
@@ -247,7 +247,7 @@ gcp/teardown.sh <proyecto> us-central1                               # borra cl�
 - **Acceso sin claves.** GitHub obtiene credenciales temporales con Workload Identity Federation, y solo desde este repositorio. No hay ninguna clave de GCP guardada.
 - **Versiones.** El registro usa etiquetas inmutables: GCP rechaza sobrescribir una versión. Para volver atrás solo sirven las publicadas en ese registro, no las anteriores de GHCR.
 - **Reportes.** La API los guarda en Cloud Storage mediante `REPORTS_BUCKET`, sin cambiar su código. Su cuenta de Kubernetes solo puede crear objetos en ese bucket, no leerlos ni borrarlos.
-- **Límites.** QA y producción comparten clúster y bucket, separados por namespace. El Service es interno, porque la API no tiene autenticación, y MongoDB sigue siendo efímero.
+- **Límites.** QA y producción comparten clúster y bucket, separados por namespace. El Service es interno, porque la API no tiene autenticación, y MongoDB sigue siendo efímero. El permiso del bucket es solo para el servicio `reports-api`. La regla de desplegar producción solo desde `main` está en el workflow: quien pueda escribir en el repositorio podría cambiarla. Para un uso real separaría los proyectos de GCP y exigiría una aprobación en GitHub.
 
 El clúster y los pods cuestan dinero mientras existen. Al terminar, ejecutar `teardown.sh` y `gh variable delete GCP_PROJECT_ID`; si la variable se queda, los siguientes despliegues fallarán al buscar el clúster.
 

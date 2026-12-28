@@ -22,7 +22,11 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
+    # GKE es compartido: los despliegues de un mismo ambiente van de uno en uno.
+    concurrency:
+      group: deploy-${{ inputs.service_name }}-${{ inputs.environment }}
+      cancel-in-progress: false
     env:
       SERVICE: ${{ inputs.service_name }}
       TARGET: ${{ inputs.environment }}
