@@ -14,7 +14,7 @@ metadata:
   name: reports-api
   namespace: reports-qa
 spec:
-  replicas: 2
+  # Sin replicas: las gestiona el HPA, y fijarlas aquí desharía su escalado en cada apply.
   revisionHistoryLimit: 4
   minReadySeconds: 5
   strategy:
@@ -136,3 +136,24 @@ spec:
   selector:
     matchLabels:
       app: reports-api
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: reports-api
+  namespace: reports-qa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: reports-api
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 120

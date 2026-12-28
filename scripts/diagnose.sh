@@ -2,7 +2,7 @@
 set -eu
 ns=${1:-devops-test}
 k=(kubectl -n "$ns")
-"${k[@]}" get deploy,rs,pods,svc,endpointslices,pdb -o wide
+"${k[@]}" get deploy,rs,pods,svc,endpointslices,pdb,hpa,networkpolicy -o wide
 "${k[@]}" get events --sort-by=.metadata.creationTimestamp | tail -40
 "${k[@]}" describe pods
 for pod in $("${k[@]}" get pod -o name); do

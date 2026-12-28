@@ -8,6 +8,14 @@ k=(kubectl -n "$ns")
 for name in mongodb "$service"; do
   "${k[@]}" rollout status "deployment/$name" --timeout=240s
 done
+# El Deployment nace con una réplica y el HPA sube al mínimo: hay que esperar a que lo haga.
+min=$("${k[@]}" get hpa "$service" --ignore-not-found -o jsonpath='{.spec.minReplicas}')
+for _ in {1..30}; do
+  ready=$("${k[@]}" get deployment "$service" -o jsonpath='{.status.readyReplicas}')
+  if (( ${ready:-0} >= ${min:-1} )); then break; fi
+  sleep 3
+done
+(( ${ready:-0} >= ${min:-1} )) || { echo "Solo hay ${ready:-0} réplicas listas de ${min:-1}" >&2; exit 1; }
 "${k[@]}" get pods,svc,endpointslices
 # El cliente usa la red del pod y el DNS del Service, sin port-forward.
 "${k[@]}" exec -i "deployment/$service" -- node - "$service" "$env_name" <<'JS'

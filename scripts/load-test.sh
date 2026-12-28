@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Mide si dos rollouts seguidos cortan peticiones que pasan por el Service.
+# Mide si dos rollouts seguidos cortan peticiones que pasan por el Service. Dura 100 s:
+# la carga hace que el HPA suba a 4 réplicas y los dos rollouts deben caber dentro.
 set -euo pipefail
 ns=${1:-reports-qa}
 service=${2:-reports-api}
@@ -7,7 +8,7 @@ k=(kubectl -n "$ns")
 image=$("${k[@]}" get deploy "$service" -o jsonpath='{.spec.template.spec.containers[0].image}')
 trap '"${k[@]}" delete pod load-test --ignore-not-found >/dev/null' EXIT
 "${k[@]}" run load-test --image="$image" --image-pull-policy=Never --restart=Never --command -- node -e "
-const count={}, end=Date.now()+50000;
+const count={}, end=Date.now()+100000;
 async function worker(){
   while(Date.now()<end){
     let result;
@@ -21,7 +22,7 @@ Promise.all(Array.from({length:10},worker)).then(()=>console.log(JSON.stringify(
 "${k[@]}" wait --for=condition=Ready pod/load-test --timeout=30s
 for _ in 1 2; do
   "${k[@]}" rollout restart "deployment/$service"
-  "${k[@]}" rollout status "deployment/$service" --timeout=60s
+  "${k[@]}" rollout status "deployment/$service" --timeout=120s
 done
 # Si la carga acabó antes que los rollouts, la medición no los cubre y no es válida.
 [[ $("${k[@]}" get pod load-test -o jsonpath='{.status.phase}') == Running ]] || { echo 'La carga terminó antes que los rollouts' >&2; exit 1; }

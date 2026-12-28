@@ -10,7 +10,7 @@ case "$env_name" in qa|production) ;; *) echo "Ambiente inválido: usa qa o prod
 out="$PWD/.artifacts/$env_name/$service"
 mkdir -p "$out"
 cp k8s/skaffold.yaml "$out/"
-for f in namespace api mongodb; do
+for f in namespace api mongodb network-policy; do
   sed -e "s/reports-qa/reports-$env_name/g" \
       -e "s/APP_ENV: \"qa\"/APP_ENV: \"$env_name\"/" \
       -e "s/reports-api/$service/g" \

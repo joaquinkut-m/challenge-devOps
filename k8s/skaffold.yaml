@@ -6,5 +6,6 @@ manifests:
   rawYaml:
     - api.yaml
     - mongodb.yaml
+    - network-policy.yaml
 deploy:
   kubectl: {}
